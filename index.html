@@ -1029,7 +1029,8 @@ async function hashPin(pin) {
   }
   return "p:" + pin;
 }
-const normName = (s) => s.trim().normalize("NFKC").toLowerCase();
+// 大文字・小文字は別の名前として扱う(同じ人のメインとサブを分けられるように)
+const normName = (s) => s.trim().normalize("NFKC");
 
 $("btnStart").onclick = async () => {
   const name = $("inName").value.trim(), pin = $("inPin").value;
@@ -1055,8 +1056,10 @@ $("btnClaim").onclick = async () => {
   const name = $("inName").value.trim(), pin = $("inPin").value;
   if (!name || !pin) { toast("名前とPINを入力してください"); return; }
   const h = await hashPin(pin);
-  const s = shelters.find(x => normName(x.name) === normName(name));
-  if (!s || !s.pinHash || s.pinHash !== h) { toast("名前かPINが違います(PIN未設定の人は作成者に解放を頼んでください)"); return; }
+  // 復帰は、PINが合う中で大文字・小文字まで同じ名前を優先。違っていても候補が1つだけなら戻れる
+  const same = shelters.filter(x => x.pinHash === h && normName(x.name).toLowerCase() === normName(name).toLowerCase());
+  const s = same.find(x => normName(x.name) === normName(name)) || (same.length === 1 ? same[0] : null);
+  if (!s) { toast("名前かPINが違います(PIN未設定の人は作成者に解放を頼んでください)"); return; }
   try {
     await updateDoc(doc(db, "rooms", ROOM, "shelters", s.id), { ownerUid: user.uid, updatedAt: serverTimestamp() });
     toast("復帰しました!"); jumpTo(s.gx, s.gy);
