@@ -773,6 +773,7 @@ cv.addEventListener("pointerdown", e => {
     drag = null; startDrag(p);
   } else if (ptrs.size === 2) {
     const m = dist2(); gest = { ...(gest || {}), pinch: true, moved: true, d: m.d, cx: m.cx, cy: m.cy };
+    if (drag?.type === "shelter") { const s = shelters.find(x => x.id === drag.id); if (s) { s.gx = drag.fromX; s.gy = drag.fromY; } } // 2本指になったら移動は取り消し
     drag = null; penDrag = null;
   }
 });
@@ -809,6 +810,12 @@ cv.addEventListener("wheel", e => {
 }, { passive: false });
 
 function startDrag(p) {
+  // 管理者: 番号の仮置きは「メンバー管理」でそのままドラッグ。「ベース編集」の移動ツールでは名前入りの避難所も動かせる
+  if (isAdmin && !placing && (adminTab === "members" || (editing() && tool === "move"))) {
+    const q = toG(p.x, p.y), gx = Math.floor(q.x), gy = Math.floor(q.y);
+    const s = shelters.find(s => gx >= s.gx && gx < s.gx + HQ.gw && gy >= s.gy && gy < s.gy + HQ.gh);
+    if (s && (editing() || isTemp(s.name))) { drag = { type: "shelter", id: s.id, dx: gx - s.gx, dy: gy - s.gy, fromX: s.gx, fromY: s.gy }; return; }
+  }
   if (!editing()) return;
   const raw = toG(p.x, p.y);
   if (tool === "pen") {
@@ -821,6 +828,13 @@ function startDrag(p) {
 }
 function moveDrag(p) {
   const raw = toG(p.x, p.y);
+  if (drag.type === "shelter") {
+    const s = shelters.find(x => x.id === drag.id); if (!s) return;
+    const nx = Math.floor(raw.x) - drag.dx, ny = Math.floor(raw.y) - drag.dy;
+    const inMap = nx >= -20 && nx <= 40 && ny >= -20 && ny <= 40;
+    if ((nx !== s.gx || ny !== s.gy) && inMap && !blocked(nx, ny, HQ.gw, HQ.gh, s.id)) { s.gx = nx; s.gy = ny; draw(); }
+    return;
+  }
   if (drag.type === "pen") { penDrag.c = { x: Math.round(raw.x), y: Math.round(raw.y) }; draw(); return; }
   if (drag.type === "item") {
     const d = base.m.find(m => m.id === selItem); if (!d) return;
@@ -829,7 +843,14 @@ function moveDrag(p) {
     if ((nx !== d.x || ny !== d.y) && !blocked(nx, ny, pr.gw, pr.gh, null, d.id)) { d.x = nx; d.y = ny; markDirty(); draw(); }
   }
 }
+async function saveShelterDrag(d) {
+  const s = shelters.find(x => x.id === d.id); if (!s || (s.gx === d.fromX && s.gy === d.fromY)) return;
+  cell = { gx: s.gx + HQ.gw - 1, gy: s.gy + HQ.gh - 1 }; render();
+  try { await updateDoc(doc(db, "rooms", ROOM, "shelters", s.id), { gx: s.gx, gy: s.gy, updatedAt: serverTimestamp() }); }
+  catch (e) { s.gx = d.fromX; s.gy = d.fromY; render(); toast(errMsg(e)); }
+}
 function endDrag() {
+  if (drag?.type === "shelter") { saveShelterDrag(drag); return; }
   if (drag?.type === "pen" && penDrag && (penDrag.s.x !== penDrag.c.x || penDrag.s.y !== penDrag.c.y)) {
     base.l.push({ x1: penDrag.s.x, y1: penDrag.s.y, x2: penDrag.c.x, y2: penDrag.c.y }); markDirty();
   }
