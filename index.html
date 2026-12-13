@@ -71,6 +71,8 @@
   .tabs button { flex: 1; padding: 7px 4px; font-size: 12px; background: transparent; border-color: transparent; box-shadow: none; color: var(--sub); }
   .tabs button.on { background: #fff; color: var(--ac); border-color: transparent; box-shadow: 0 2px 8px rgba(40,55,120,.14); }
   .list { display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow-y: auto; }
+  #aList .item { flex-wrap: wrap; justify-content: flex-end; }
+  #aList .nm { flex-basis: 100%; }
   .item { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 12px; background: #fbfcff; }
   .item .nm { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item .pin { font-size: 10px; color: var(--ok); font-weight: 900; }
@@ -200,11 +202,12 @@
   <!-- 作成者: メンバー管理 -->
   <div id="sMembers" class="col" hidden>
     <div class="title">メンバー管理</div>
-    <div class="hint">解放=その人の避難所を削除(置き直せる) / PIN解除=位置はそのままPINだけ消す / 移動=代わりに動かす</div>
+    <div class="hint">解放=その人の避難所を削除(置き直せる) / PIN解除=位置はそのままPINだけ消す / 移動=代わりに動かす / 名前=後から入力・変更</div>
     <div class="row">
       <input type="text" id="inProxy" maxlength="20" placeholder="代理で追加する人の名前">
       <button class="pri fix" id="btnProxy">場所を決める</button>
     </div>
+    <button id="btnTemp">仮置きする(名前はあとで)</button>
     <div id="aList" class="list"></div>
     <details id="sCreatorOnly" hidden>
       <summary>👑 ギルマス(共同管理者)の設定</summary>
@@ -397,9 +400,10 @@ const EN = {
   "マップをタップして場所を選んでください": "Tap the map to choose a spot",
   "緑=置ける / 赤=他の建物と重なっています。ドラッグでマップ移動、ピンチで拡大縮小。": "Green = OK / Red = overlaps another building. Drag to pan, pinch to zoom.",
   "キャンセル": "Cancel", "ここに決定": "Place here",
-  "解放=その人の避難所を削除(置き直せる) / PIN解除=位置はそのままPINだけ消す / 移動=代わりに動かす":
-    "Release = delete that person's shelter (they can place again) / Clear PIN = keep the position, remove only the PIN / Move = move it for them",
+  "解放=その人の避難所を削除(置き直せる) / PIN解除=位置はそのままPINだけ消す / 移動=代わりに動かす / 名前=後から入力・変更":
+    "Release = delete that person's shelter (they can place again) / Clear PIN = keep the position, remove only the PIN / Move = move it for them / Name = enter or change it later",
   "代理で追加する人の名前": "Name of the person to add as proxy",
+  "仮置きする(名前はあとで)": "Reserve a spot (name later)", "名前": "Name", "名前を入力・変更": "Set name", "名前を保存しました": "Name saved",
   "場所を決める": "Choose a spot",
   "👑 ギルマス(共同管理者)の設定": "👑 Guild Master (co-admin) settings",
   "合言葉を知っている人は、「👑」→「ギルマスで入る」で、ベース編集・メンバー管理・座標登録ができます。合言葉はギルマスにだけ伝えてください。変えても、すでに入った人はそのままです。やめてもらうときは「外す」を押します。":
@@ -481,6 +485,7 @@ const EN = {
   "作成者としてログインしました": "Signed in as creator", "ギルマスとして入りました": "Entered as Guild Master",
 };
 const ENRX = [
+  [/^仮(\d+)$/, m => "TBD " + m[1]],
   [/^エラー: ([\s\S]*)$/, m => "Error: " + m[1]],
   [/^ログインに失敗: ([\s\S]*)$/, m => "Sign-in failed: " + m[1]],
 ];
@@ -704,7 +709,7 @@ function draw() {
     }
   });
   list.forEach(it => {
-    if (it.t === "s") badge(it.s.name, it.s.gx, it.s.gy, HQ.gw, HQ.gh, HQ.s, it.s.ownerUid === uid ? "rgba(84,104,255,.96)" : "rgba(40,48,86,.9)");
+    if (it.t === "s") badge(shownName(it.s.name), it.s.gx, it.s.gy, HQ.gw, HQ.gh, HQ.s, it.s.ownerUid === uid ? "rgba(84,104,255,.96)" : isTemp(it.s.name) ? "rgba(122,130,156,.92)" : "rgba(40,48,86,.9)");
   });
 
   // ベース編集中は、各建物が実際に使っているマス(重なり判定に使う範囲)を細い線で表示する
@@ -714,7 +719,7 @@ function draw() {
     diamond(preview.x, preview.y, HQ.gw, HQ.gh, preview.ok ? "#12b886" : "#f0506e", 3, preview.ok ? "rgba(18,184,134,.3)" : "rgba(240,80,110,.35)");
     sprite("HQ", preview.x, preview.y, HQ.s, HQ.o, HQ.ox, HQ.oy, 0.65);
     const nm = placing.name || shelters.find(s => s.id === placing.target)?.name;
-    if (nm) badge(nm, preview.x, preview.y, HQ.gw, HQ.gh, HQ.s, "rgba(84,104,255,.96)");
+    if (nm) badge(shownName(nm), preview.x, preview.y, HQ.gw, HQ.gh, HQ.s, "rgba(84,104,255,.96)");
   }
   if (penDrag) {
     ctx.beginPath(); ctx.setLineDash([6 / cam.z, 3 / cam.z]); ctx.strokeStyle = "rgba(255,0,0,.8)"; ctx.lineWidth = 2 / cam.z;
@@ -923,7 +928,7 @@ function renderAdminList() {
   if (!arr.length) { L.innerHTML = '<div class="hint">まだ誰も置いていません</div>'; return; }
   L.innerHTML = arr.map(s => `<div class="item" data-id="${esc(s.id)}">
       <span class="nm">${esc(s.name)}</span>${s.pinHash ? '<span class="pin">PIN</span>' : ""}
-      <button class="sm" data-a="jump">表示</button><button class="sm" data-a="move">移動</button>
+      <button class="sm" data-a="jump">表示</button><button class="sm" data-a="move">移動</button><button class="sm" data-a="name">名前</button>
       <button class="sm" data-a="pin" ${s.pinHash ? "" : "disabled"}>PIN解除</button>
       <button class="sm dng" data-a="free">解放</button></div>`).join("");
 }
@@ -1042,8 +1047,10 @@ $("btnStart").onclick = async () => {
   placing = { target: "new", name, pinHash: await hashPin(pin) };
   preview = null; render();
 };
-$("btnProxy").onclick = () => {
-  const name = $("inProxy").value.trim();
+// 仮置き: 名前が決まっていない枠は「仮1」「仮2」…で置いて、あとで「名前」から入力する
+const isTemp = (name) => /^仮\d+$/.test(name);
+const shownName = (name) => isTemp(name) ? T(name) : name;
+function startProxy(name) {
   if (!isAdmin) return;
   if (roomMissing) { toast("この部屋はまだ作られていません"); return; }
   if (!name) { toast("名前を入力してください"); return; }
@@ -1051,7 +1058,26 @@ $("btnProxy").onclick = () => {
   if (shelters.length >= MAX_MEMBERS) { toast("定員に達しています"); return; }
   placing = { target: "new", name, proxy: true };
   preview = null; render();
+}
+$("btnProxy").onclick = () => startProxy($("inProxy").value.trim());
+$("btnTemp").onclick = () => {
+  let n = 1;
+  while (shelters.some(s => normName(s.name) === "仮" + n)) n++;
+  startProxy("仮" + n);
 };
+function renameDlg(s) {
+  const body = modal("名前を入力・変更", `<input type="text" id="mIn" maxlength="20" placeholder="名前(ゲーム内の名前)">`, [
+    { label: "キャンセル" },
+    { label: "保存", cls: "pri", fn: async () => {
+      const name = body.querySelector("#mIn").value.trim();
+      if (!name) { toast("名前を入力してください"); return false; }
+      if (shelters.some(x => x.id !== s.id && normName(x.name) === normName(name))) { toast("その名前はすでに使われています"); return false; }
+      try { await updateDoc(doc(db, "rooms", ROOM, "shelters", s.id), { name, updatedAt: serverTimestamp() }); toast("名前を保存しました"); }
+      catch (e) { toast(errMsg(e)); return false; }
+    } },
+  ]);
+  if (!isTemp(s.name)) body.querySelector("#mIn").value = s.name;
+}
 $("btnClaim").onclick = async () => {
   const name = $("inName").value.trim(), pin = $("inPin").value;
   if (!name || !pin) { toast("名前とPINを入力してください"); return; }
@@ -1124,6 +1150,7 @@ $("aList").addEventListener("click", async e => {
   try {
     if (b.dataset.a === "jump") jumpTo(s.gx, s.gy);
     else if (b.dataset.a === "move") { placing = { target: id }; preview = { x: s.gx, y: s.gy, ok: true }; jumpTo(s.gx, s.gy); render(); }
+    else if (b.dataset.a === "name") renameDlg(s);
     else if (b.dataset.a === "pin") { await updateDoc(ref, { pinHash: null, updatedAt: serverTimestamp() }); toast(T("{0} のPINを解除しました", s.name)); }
     else if (b.dataset.a === "free" && await confirmDlg("枠を解放", T("「{0}」の避難所を削除します。本人が置き直せるようになります。", s.name), "解放する")) {
       await deleteDoc(ref); toast("解放しました");
