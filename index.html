@@ -208,6 +208,7 @@
       <button class="pri fix" id="btnProxy">場所を決める</button>
     </div>
     <button id="btnTemp">仮置きする(名前はあとで)</button>
+    <button id="btnConvert" hidden></button>
     <div id="aList" class="list"></div>
     <details id="sCreatorOnly" hidden>
       <summary>👑 ギルマス(共同管理者)の設定</summary>
@@ -404,6 +405,12 @@ const EN = {
     "Release = delete that person's shelter (they can place again) / Clear PIN = keep the position, remove only the PIN / Move = move it for them / Name = enter or change it later",
   "代理で追加する人の名前": "Name of the person to add as proxy",
   "仮置きする(名前はあとで)": "Reserve a spot (name later)", "名前": "Name", "名前を入力・変更": "Set name", "名前を保存しました": "Name saved",
+  "置いたHQ({0}個)を番号の仮置きに変える": "Turn placed HQs ({0}) into numbered spots",
+  "HQを仮置きに変える": "Turn HQs into spots", "変える": "Convert",
+  "ベース編集で置いたHQ({0}個)を、番号の付いた仮置きに変えます。場所は変わりません。": "The {0} HQs placed in Base edit become numbered reserved spots. Their positions stay the same.",
+  "先にベース編集の変更を保存してください": "Save your Base edit changes first",
+  "{0}個を番号の仮置きに変えました": "Converted {0} into numbered spots",
+  "ほかの人がベースマップを保存しました。もう一度押してください": "Someone else saved the base map. Please press the button again",
   "場所を決める": "Choose a spot",
   "👑 ギルマス(共同管理者)の設定": "👑 Guild Master (co-admin) settings",
   "合言葉を知っている人は、「👑」→「ギルマスで入る」で、ベース編集・メンバー管理・座標登録ができます。合言葉はギルマスにだけ伝えてください。変えても、すでに入った人はそのままです。やめてもらうときは「外す」を押します。":
@@ -485,7 +492,6 @@ const EN = {
   "作成者としてログインしました": "Signed in as creator", "ギルマスとして入りました": "Entered as Guild Master",
 };
 const ENRX = [
-  [/^仮(\d+)$/, m => "TBD " + m[1]],
   [/^エラー: ([\s\S]*)$/, m => "Error: " + m[1]],
   [/^ログインに失敗: ([\s\S]*)$/, m => "Sign-in failed: " + m[1]],
 ];
@@ -709,7 +715,7 @@ function draw() {
     }
   });
   list.forEach(it => {
-    if (it.t === "s") badge(shownName(it.s.name), it.s.gx, it.s.gy, HQ.gw, HQ.gh, HQ.s, it.s.ownerUid === uid ? "rgba(84,104,255,.96)" : isTemp(it.s.name) ? "rgba(122,130,156,.92)" : "rgba(40,48,86,.9)");
+    if (it.t === "s") badge(it.s.name, it.s.gx, it.s.gy, HQ.gw, HQ.gh, HQ.s, it.s.ownerUid === uid ? "rgba(84,104,255,.96)" : isTemp(it.s.name) ? "rgba(122,130,156,.92)" : "rgba(40,48,86,.9)");
   });
 
   // ベース編集中は、各建物が実際に使っているマス(重なり判定に使う範囲)を細い線で表示する
@@ -719,7 +725,7 @@ function draw() {
     diamond(preview.x, preview.y, HQ.gw, HQ.gh, preview.ok ? "#12b886" : "#f0506e", 3, preview.ok ? "rgba(18,184,134,.3)" : "rgba(240,80,110,.35)");
     sprite("HQ", preview.x, preview.y, HQ.s, HQ.o, HQ.ox, HQ.oy, 0.65);
     const nm = placing.name || shelters.find(s => s.id === placing.target)?.name;
-    if (nm) badge(shownName(nm), preview.x, preview.y, HQ.gw, HQ.gh, HQ.s, "rgba(84,104,255,.96)");
+    if (nm) badge(nm, preview.x, preview.y, HQ.gw, HQ.gh, HQ.s, "rgba(84,104,255,.96)");
   }
   if (penDrag) {
     ctx.beginPath(); ctx.setLineDash([6 / cam.z, 3 / cam.z]); ctx.strokeStyle = "rgba(255,0,0,.8)"; ctx.lineWidth = 2 / cam.z;
@@ -915,6 +921,9 @@ function render() {
   } else { $("cellTxt").textContent = T("タップしたマスの座標を表示します"); $("btnCopy").hidden = true; }
 
   if (isAdmin && adminTab === "members") renderAdminList();
+  const hqCount = base.m.filter(d => d.a === "HQ").length;
+  $("btnConvert").hidden = !hqCount;
+  $("btnConvert").textContent = T("置いたHQ({0}個)を番号の仮置きに変える", hqCount);
   $("sCreatorOnly").hidden = !isCreator;
   $("guideAdmin").hidden = !isAdmin;
   if (isCreator && adminTab === "members") renderCoList();
@@ -1047,23 +1056,47 @@ $("btnStart").onclick = async () => {
   placing = { target: "new", name, pinHash: await hashPin(pin) };
   preview = null; render();
 };
-// 仮置き: 名前が決まっていない枠は「仮1」「仮2」…で置いて、あとで「名前」から入力する
-const isTemp = (name) => /^仮\d+$/.test(name);
-const shownName = (name) => isTemp(name) ? T(name) : name;
-function startProxy(name) {
+// 仮置き: 名前が決まっていない枠は番号(1, 2, …)で置いて、あとで「名前」から入力する
+const isTemp = (name) => /^\d+$/.test(name);
+function nextNumbers(count) { // 使われていない番号を小さい順に
+  const used = new Set(shelters.map(s => normName(s.name))), out = [];
+  for (let n = 1; out.length < count; n++) if (!used.has(String(n))) out.push(String(n));
+  return out;
+}
+function startProxy(name, temp = false) {
   if (!isAdmin) return;
   if (roomMissing) { toast("この部屋はまだ作られていません"); return; }
   if (!name) { toast("名前を入力してください"); return; }
   if (shelters.some(s => normName(s.name) === normName(name))) { toast("その名前はすでに使われています"); return; }
   if (shelters.length >= MAX_MEMBERS) { toast("定員に達しています"); return; }
-  placing = { target: "new", name, proxy: true };
+  placing = { target: "new", name, proxy: true, temp };
   preview = null; render();
 }
 $("btnProxy").onclick = () => startProxy($("inProxy").value.trim());
-$("btnTemp").onclick = () => {
-  let n = 1;
-  while (shelters.some(s => normName(s.name) === "仮" + n)) n++;
-  startProxy("仮" + n);
+$("btnTemp").onclick = () => startProxy(nextNumbers(1)[0], true);
+// ベース編集で置いたHQを、場所はそのままで番号の仮置きにまとめて変える
+$("btnConvert").onclick = async () => {
+  if (!isAdmin) return;
+  if (baseDirty) { toast("先にベース編集の変更を保存してください"); return; }
+  const hqs = base.m.filter(d => d.a === "HQ").sort((a, b) => (a.x + a.y) - (b.x + b.y) || (a.x - a.y) - (b.x - b.y)); // 上から順、同じ高さは左から
+  const expect = lastBaseSnap?.rev || 0;
+  if (!hqs.length) return;
+  if (shelters.length + hqs.length > MAX_MEMBERS) { toast("定員に達しています"); return; }
+  if (!(await confirmDlg("HQを仮置きに変える", T("ベース編集で置いたHQ({0}個)を、番号の付いた仮置きに変えます。場所は変わりません。", hqs.length), "変える", "pri"))) return;
+  const names = nextNumbers(hqs.length), ids = new Set(hqs.map(d => d.id));
+  const ref = doc(db, "rooms", ROOM, "base", "main");
+  try {
+    await runTransaction(db, async tx => { // 仮置きの追加とベースからの削除を、まとめて成功させる
+      const cur = await tx.get(ref);
+      if (!cur.exists() || (cur.data().rev || 0) !== expect) throw Object.assign(new Error("stale"), { code: "stale" });
+      const d0 = cur.data();
+      hqs.forEach((d, i) => tx.set(doc(db, "rooms", ROOM, "shelters", "p" + Date.now().toString(36) + i + Math.random().toString(36).slice(2, 6)), {
+        ownerUid: "", name: names[i], gx: Math.round(d.x), gy: Math.round(d.y), pinHash: null, updatedAt: serverTimestamp(),
+      }));
+      tx.set(ref, { m: d0.m.filter(d => !ids.has(d.id)), l: d0.l || [], c: d0.c || null, rev: expect + 1, updatedAt: serverTimestamp() });
+    });
+    selItem = null; toast(T("{0}個を番号の仮置きに変えました", hqs.length));
+  } catch (e) { toast(e.code === "stale" ? "ほかの人がベースマップを保存しました。もう一度押してください" : errMsg(e)); }
 };
 function renameDlg(s) {
   const body = modal("名前を入力・変更", `<input type="text" id="mIn" maxlength="20" placeholder="名前(ゲーム内の名前)">`, [
@@ -1139,7 +1172,11 @@ $("btnOk").onclick = async () => {
     } else {
       await updateDoc(doc(db, "rooms", ROOM, "shelters", t.target), { gx: preview.x, gy: preview.y, updatedAt: serverTimestamp() });
     }
-    toast("決定しました!"); placing = null; preview = null; render();
+    toast("決定しました!"); preview = null;
+    // 仮置きは、キャンセルするまで次の番号を続けて置ける
+    placing = t.temp && shelters.length + 1 < MAX_MEMBERS ? { ...t, name: String(Number(t.name) + 1) } : null;
+    if (placing) while (shelters.some(s => normName(s.name) === placing.name)) placing.name = String(Number(placing.name) + 1);
+    render();
   } catch (e) { toast(errMsg(e)); }
 };
 
