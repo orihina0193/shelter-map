@@ -39,6 +39,8 @@
   }
   input[type=text]:focus, input[type=password]:focus, input[type=number]:focus { border-color: var(--ac); background: #fff; box-shadow: 0 0 0 4px var(--ac-ring); }
   input[type=range] { accent-color: var(--ac); }
+  textarea { font: inherit; width: 100%; padding: 11px 12px; border: 1.5px solid var(--line); border-radius: 12px; background: #f8f9fe; color: var(--ink); user-select: text; outline: none; resize: vertical; }
+  .names { display: flex; flex-wrap: wrap; gap: 6px; max-height: 34dvh; overflow-y: auto; touch-action: pan-y; }
   #top {
     flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 14px;
     background: linear-gradient(120deg, #2b3a8f, #5468ff 55%, #8a5cff); color: #fff;
@@ -157,6 +159,12 @@
     <button class="sm pri" id="btnCopy" hidden>コピー</button>
   </div>
 
+  <!-- 管理者: タップした避難所に名前を付ける -->
+  <div id="pickBar" class="row" hidden>
+    <span id="pickName" class="title"></span>
+    <button class="pri fix" id="btnPick">名前を選ぶ</button>
+  </div>
+
   <div id="adminTabs" class="tabs" hidden>
     <button data-tab="me">自分の避難所</button>
     <button data-tab="members">メンバー管理</button>
@@ -204,11 +212,20 @@
     <div class="title">メンバー管理</div>
     <div class="hint">解放=その人の避難所を削除(置き直せる) / PIN解除=位置はそのままPINだけ消す / 移動=代わりに動かす / 名前=後から入力・変更</div>
     <div class="row">
-      <input type="text" id="inProxy" maxlength="20" placeholder="代理で追加する人の名前">
+      <input type="text" id="inProxy" maxlength="20" list="dlUnplaced" placeholder="代理で追加する人の名前">
       <button class="pri fix" id="btnProxy">場所を決める</button>
     </div>
     <button id="btnTemp">仮置きする(名前はあとで)</button>
     <button id="btnConvert" hidden></button>
+    <button id="btnMemberList">メンバー名簿を登録・編集</button>
+    <datalist id="dlUnplaced"></datalist>
+    <details id="unplacedBox" hidden>
+      <summary id="unplacedTitle"></summary>
+      <div class="col" style="margin-top:8px">
+        <div id="unplacedList" class="hint"></div>
+        <button id="btnCopyUnplaced">未配置の名前をコピー</button>
+      </div>
+    </details>
     <div id="aList" class="list"></div>
     <details id="sCreatorOnly" hidden>
       <summary>👑 ギルマス(共同管理者)の設定</summary>
@@ -356,6 +373,7 @@ const HQ = PM["HQ"];
 let user = null, isAdmin = false;
 let isCreator = false, isCo = false; // 作成者(Google) / ギルマス(合言葉で入った共同管理者)。isAdmin はどちらか
 let coList = [];
+let memberList = []; // 先に登録しておくメンバー名簿(未配置の確認と、名前の選択に使う)
 let base = { m: [], l: [], c: null }, baseDirty = false, lastBaseSnap = null;
 let editRev = 0, saving = false; // 編集を始めたときのベースの版 / 保存中
 let shelters = [];
@@ -405,6 +423,14 @@ const EN = {
     "Release = delete that person's shelter (they can place again) / Clear PIN = keep the position, remove only the PIN / Move = move it for them / Name = enter or change it later",
   "代理で追加する人の名前": "Name of the person to add as proxy",
   "仮置きする(名前はあとで)": "Reserve a spot (name later)", "名前": "Name", "名前を入力・変更": "Set name", "名前を保存しました": "Name saved",
+  "名前を選ぶ": "Choose name", "番号 {0}": "Spot {0}",
+  "メンバー名簿を登録・編集": "Register / edit member list", "メンバー名簿": "Member list",
+  "ゲーム内の名前を、1行に1人ずつ入力(まとめて貼り付けできます)。1人20文字まで。": "Enter one in-game name per line (you can paste them all at once). Up to 20 characters each.",
+  "20文字を超える名前があります: {0}": "A name is longer than 20 characters: {0}", "名簿は200人までです": "The list can hold up to 200 names",
+  "名簿を保存しました({0}人)": "Member list saved ({0})",
+  "未配置 {0}人 / 名簿 {1}人": "Not placed: {0} / Listed: {1}", "全員配置できています": "Everyone is placed",
+  "未配置の名前をコピー": "Copy unplaced names", "未配置の名前をコピーしました": "Unplaced names copied",
+  "未配置の人を押すと、その名前になります(上に入力すると絞り込めます)。": "Tap a name that is not placed yet to use it (type above to filter).",
   "置いたHQ({0}個)を番号の仮置きに変える": "Turn placed HQs ({0}) into numbered spots",
   "HQを仮置きに変える": "Turn HQs into spots", "変える": "Convert",
   "ベース編集で置いたHQ({0}個)を、番号の付いた仮置きに変えます。場所は変わりません。": "The {0} HQs placed in Base edit become numbered reserved spots. Their positions stay the same.",
@@ -950,8 +976,48 @@ function render() {
   if (isCreator && adminTab === "members") renderCoList();
   document.querySelectorAll("#toolRow button").forEach(b => b.classList.toggle("on", b.dataset.tool === tool));
   draw();
+  renderPick();
   trDom($("top")); trDom($("panel"));
 }
+const unplaced = () => { const used = new Set(shelters.map(s => normName(s.name))); return memberList.filter(n => !used.has(normName(n))); };
+const pickedShelter = () => cell && shelters.find(s => cell.gx >= s.gx && cell.gx < s.gx + HQ.gw && cell.gy >= s.gy && cell.gy < s.gy + HQ.gh);
+function renderPick() {
+  const s = isAdmin && !placing && adminTab !== "coord" ? pickedShelter() : null;
+  $("pickBar").hidden = !s;
+  if (s) $("pickName").textContent = isTemp(s.name) ? T("番号 {0}", s.name) : s.name;
+  if (!isAdmin || adminTab !== "members") return;
+  const rest = unplaced();
+  $("dlUnplaced").innerHTML = rest.map(n => `<option value="${esc(n)}"></option>`).join("");
+  $("unplacedBox").hidden = !memberList.length;
+  $("unplacedTitle").textContent = T("未配置 {0}人 / 名簿 {1}人", rest.length, memberList.length);
+  $("unplacedList").textContent = rest.length ? rest.join(" / ") : T("全員配置できています");
+  $("btnCopyUnplaced").hidden = !rest.length;
+}
+function copyText(txt, msg) {
+  const fb = () => { const t = document.createElement("textarea"); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); };
+  (navigator.clipboard?.writeText(txt) || Promise.reject()).catch(fb).finally(() => toast(msg));
+}
+$("btnPick").onclick = () => { const s = pickedShelter(); if (isAdmin && s) renameDlg(s); };
+$("btnCopyUnplaced").onclick = () => copyText(unplaced().join("\n"), "未配置の名前をコピーしました");
+$("btnMemberList").onclick = () => {
+  if (!isAdmin) return;
+  const body = modal("メンバー名簿", `<div class="hint">ゲーム内の名前を、1行に1人ずつ入力(まとめて貼り付けできます)。1人20文字まで。</div>
+    <textarea id="mNames" rows="10"></textarea>`, [
+    { label: "キャンセル" },
+    { label: "保存", cls: "pri", fn: async () => {
+      const seen = new Set(), names = [];
+      for (const line of body.querySelector("#mNames").value.split("\n")) {
+        const n = line.trim(); if (!n || seen.has(normName(n))) continue;
+        if (n.length > 20) { toast(T("20文字を超える名前があります: {0}", n)); return false; }
+        seen.add(normName(n)); names.push(n);
+      }
+      if (names.length > 200) { toast("名簿は200人までです"); return false; }
+      try { await setDoc(doc(db, "rooms", ROOM, "base", "roster"), { names, updatedAt: serverTimestamp() }); toast(T("名簿を保存しました({0}人)", names.length)); }
+      catch (e) { toast(errMsg(e)); return false; }
+    } },
+  ]);
+  body.querySelector("#mNames").value = memberList.join("\n");
+};
 function renderAdminList() {
   const L = $("aList");
   const arr = [...shelters].sort((a, b) => a.name.localeCompare(b.name, "ja"));
@@ -1120,7 +1186,8 @@ $("btnConvert").onclick = async () => {
   } catch (e) { toast(e.code === "stale" ? "ほかの人がベースマップを保存しました。もう一度押してください" : errMsg(e)); }
 };
 function renameDlg(s) {
-  const body = modal("名前を入力・変更", `<input type="text" id="mIn" maxlength="20" placeholder="名前(ゲーム内の名前)">`, [
+  const body = modal("名前を入力・変更", `<input type="text" id="mIn" maxlength="20" placeholder="名前(ゲーム内の名前)">
+    <div id="mHint" class="hint">未配置の人を押すと、その名前になります(上に入力すると絞り込めます)。</div><div id="mList" class="names"></div>`, [
     { label: "キャンセル" },
     { label: "保存", cls: "pri", fn: async () => {
       const name = body.querySelector("#mIn").value.trim();
@@ -1130,7 +1197,23 @@ function renameDlg(s) {
       catch (e) { toast(errMsg(e)); return false; }
     } },
   ]);
-  if (!isTemp(s.name)) body.querySelector("#mIn").value = s.name;
+  const input = body.querySelector("#mIn"), list = body.querySelector("#mList");
+  if (!isTemp(s.name)) input.value = s.name;
+  const draw1 = (q) => {
+    list.textContent = "";
+    unplaced().filter(n => n.normalize("NFKC").toLowerCase().includes(q.normalize("NFKC").toLowerCase())).forEach(n => {
+      const b = document.createElement("button"); b.className = "sm"; b.textContent = n;
+      b.onclick = async () => {
+        if (shelters.some(x => normName(x.name) === normName(n))) { toast("その名前はすでに使われています"); return; }
+        try { await updateDoc(doc(db, "rooms", ROOM, "shelters", s.id), { name: n, updatedAt: serverTimestamp() }); closeModal(); toast("名前を保存しました"); }
+        catch (e) { toast(errMsg(e)); }
+      };
+      list.appendChild(b);
+    });
+  };
+  body.querySelector("#mHint").hidden = list.hidden = !unplaced().length;
+  input.oninput = () => draw1(input.value.trim());
+  draw1("");
 }
 $("btnClaim").onclick = async () => {
   const name = $("inName").value.trim(), pin = $("inPin").value;
@@ -1242,8 +1325,7 @@ $("btnCopy").onclick = () => {
   const shown = placing && preview ? { gx: preview.x + HQ.gw - 1, gy: preview.y + HQ.gh - 1 } : cell;
   const g = shown && gameCoords(shown.gx, shown.gy); if (!g) return;
   const txt = `${g.x}:${g.y}`;
-  const fb = () => { const t = document.createElement("textarea"); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); };
-  (navigator.clipboard?.writeText(txt) || Promise.reject()).catch(fb).finally(() => toast(T("座標 {0} をコピーしました", txt)));
+  copyText(txt, T("座標 {0} をコピーしました", txt));
 };
 
 /* ---------- 作成者ログイン ---------- */
@@ -1318,6 +1400,7 @@ function startListening() {
     if (!baseDirty) { applyBase(lastBaseSnap); fitOnce(); render(); }
     else if (!saving && (lastBaseSnap?.rev || 0) !== editRev) toast("ほかの人がベースマップを保存しました。保存しようとすると読み込み直しになります");
   }, onErr);
+  onSnapshot(doc(db, "rooms", ROOM, "base", "roster"), s => { memberList = s.exists() ? s.data().names || [] : []; render(); }, onErr);
   onSnapshot(collection(db, "rooms", ROOM, "shelters"), s => {
     shelters = s.docs.map(d => ({ id: d.id, ...d.data() }));
     if (placing && placing.target !== "new" && !shelters.some(x => x.id === placing.target)) { placing = null; preview = null; }
