@@ -423,6 +423,7 @@ const EN = {
     "Release = delete that person's shelter (they can place again) / Clear PIN = keep the position, remove only the PIN / Move = move it for them / Name = enter or change it later",
   "代理で追加する人の名前": "Name of the person to add as proxy",
   "仮置きする(名前はあとで)": "Reserve a spot (name later)", "名前": "Name", "名前を入力・変更": "Set name", "名前を保存しました": "Name saved",
+  "番号 {0} を消しました": "Removed spot {0}", "名前の入った避難所は「メンバー管理」の「解放」で消してください": "To remove a named shelter, use Release in the Members tab",
   "名前を選ぶ": "Choose name", "番号 {0}": "Spot {0}",
   "メンバー名簿を登録・編集": "Register / edit member list", "メンバー名簿": "Member list",
   "ゲーム内の名前を、1行に1人ずつ入力(まとめて貼り付けできます)。1人20文字まで。": "Enter one in-game name per line (you can paste them all at once). Up to 20 characters each.",
@@ -901,6 +902,11 @@ function onTap(p) {
       base.m.push(item); selItem = item.id; markDirty(); syncSliders();
     } else if (tool === "erase") {
       const i = hitBase(raw); if (i >= 0) { base.m.splice(i, 1); selItem = null; markDirty(); syncSliders(); }
+      else { // 番号の仮置きは建物ではないので、ここで消す(すぐ反映される)。名前入りは「メンバー管理」の「解放」で
+        const s = shelters.find(s => gx >= s.gx && gx < s.gx + HQ.gw && gy >= s.gy && gy < s.gy + HQ.gh);
+        if (s && isTemp(s.name)) deleteDoc(doc(db, "rooms", ROOM, "shelters", s.id)).then(() => toast(T("番号 {0} を消しました", s.name))).catch(e => toast(errMsg(e)));
+        else if (s) toast("名前の入った避難所は「メンバー管理」の「解放」で消してください");
+      }
     } else if (tool === "lerase") {
       const seg = (q, v, w) => {
         const l2 = (v.x - w.x) ** 2 + (v.y - w.y) ** 2; if (!l2) return Math.hypot(q.x - v.x, q.y - v.y);
