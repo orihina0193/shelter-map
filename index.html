@@ -424,6 +424,7 @@ const EN = {
     "Release = delete that person's shelter (they can place again) / Clear PIN = keep the position, remove only the PIN / Move = move it for them / Name = enter or change it later",
   "代理で追加する人の名前": "Name of the person to add as proxy",
   "仮置きする(名前はあとで)": "Reserve a spot (name later)", "名前": "Name", "名前を入力・変更": "Set name", "名前を保存しました": "Name saved",
+  "名前を消す": "Remove name", "名前を消しました(番号 {0} に戻しました)": "Name removed (back to spot {0})",
   "HQ: 表示": "HQ: shown", "HQ: 番号だけ": "HQ: labels only", "HQ: 非表示": "HQ: hidden",
   "番号 {0} を消しました": "Removed spot {0}", "名前の入った避難所は「メンバー管理」の「解放」で消してください": "To remove a named shelter, use Release in the Members tab",
   "名前を選ぶ": "Choose name", "番号 {0}": "Spot {0}",
@@ -1203,6 +1204,11 @@ function renameDlg(s) {
   const body = modal("名前を入力・変更", `<input type="text" id="mIn" maxlength="20" placeholder="名前(ゲーム内の名前)">
     <div id="mHint" class="hint">未配置の人を押すと、その名前になります(上に入力すると絞り込めます)。</div><div id="mList" class="names"></div>`, [
     { label: "キャンセル" },
+    ...(isTemp(s.name) ? [] : [{ label: "名前を消す", cls: "dng", fn: async () => { // 名前を消して、空いている番号の仮置きに戻す(持ち主も外す)
+      const name = nextNumbers(1)[0];
+      try { await updateDoc(doc(db, "rooms", ROOM, "shelters", s.id), { name, ownerUid: "", pinHash: null, updatedAt: serverTimestamp() }); toast(T("名前を消しました(番号 {0} に戻しました)", name)); }
+      catch (e) { toast(errMsg(e)); return false; }
+    } }]),
     { label: "保存", cls: "pri", fn: async () => {
       const name = body.querySelector("#mIn").value.trim();
       if (!name) { toast("名前を入力してください"); return false; }
